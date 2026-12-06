@@ -25,6 +25,7 @@
 #define ARM_KINEMATICS_IK_MAX_ITERATIONS 36u
 #define ARM_KINEMATICS_IK_TOLERANCE_MM 3.0f
 #define ARM_KINEMATICS_IK_NEAR_AXIS_TOLERANCE_MM 25.0f
+#define ARM_KINEMATICS_YAW_AXIS_EPSILON_MM 0.000001f
 #define ARM_KINEMATICS_IK_DAMPING 18.0f
 #define ARM_KINEMATICS_IK_MAX_STEP_RAD 0.080f
 #define ARM_KINEMATICS_IK_DET_EPSILON 0.000001f
@@ -212,10 +213,29 @@ bool arm_kinematics_inverse(const arm_kinematics_cartesian_t* target,
 		*clamped_target = target_mm;
 	}
 
-	float yaw_rad = atan2f(target_mm.y_mm, target_mm.x_mm);
-	yaw_rad = clamp_f32(yaw_rad, ARM_KINEMATICS_YAW_MIN_RAD, ARM_KINEMATICS_YAW_MAX_RAD);
-
-	const float target_radial_mm = sqrtf(square_f32(target_mm.x_mm) + square_f32(target_mm.y_mm));
+	float target_radial_mm = hypotf(target_mm.x_mm, target_mm.y_mm);
+	const bool on_yaw_axis = target_radial_mm <= ARM_KINEMATICS_YAW_AXIS_EPSILON_MM;
+	const float seed_yaw_rad = clamp_f32(solution_joint_rad(seed, 0u),
+	                                    ARM_KINEMATICS_YAW_MIN_RAD, ARM_KINEMATICS_YAW_MAX_RAD);
+	float yaw_rad = seed_yaw_rad;
+	if (!on_yaw_axis) {
+		const float forward_yaw_rad = atan2f(target_mm.y_mm, target_mm.x_mm);
+		const float reverse_yaw_rad = (forward_yaw_rad > 0.0f)
+			? forward_yaw_rad - ARM_KINEMATICS_PI : forward_yaw_rad + ARM_KINEMATICS_PI;
+		const bool forward_allowed = forward_yaw_rad >= ARM_KINEMATICS_YAW_MIN_RAD &&
+		                             forward_yaw_rad <= ARM_KINEMATICS_YAW_MAX_RAD;
+		const bool reverse_allowed = reverse_yaw_rad >= ARM_KINEMATICS_YAW_MIN_RAD &&
+		                             reverse_yaw_rad <= ARM_KINEMATICS_YAW_MAX_RAD;
+		// The pitch chain can reach behind its yaw heading. Use that solution
+		// when it keeps the base closer to its current angle or within its limits.
+		if (reverse_allowed && (!forward_allowed ||
+		    fabsf(reverse_yaw_rad - seed_yaw_rad) < fabsf(forward_yaw_rad - seed_yaw_rad))) {
+			yaw_rad = reverse_yaw_rad;
+			target_radial_mm = -target_radial_mm;
+		} else {
+			yaw_rad = forward_yaw_rad;
+		}
+	}
 	const float target_z_relative_mm = target_mm.z_mm - ARM_KINEMATICS_BASE_Z_MM;
 
 	float q_rad[3] = {
@@ -292,12 +312,12 @@ bool arm_kinematics_inverse(const arm_kinematics_cartesian_t* target,
 	float final_radial_mm = 0.0f;
 	float final_z_relative_mm = 0.0f;
 	pitch_forward(q_rad[0], q_rad[1], q_rad[2], &final_radial_mm, &final_z_relative_mm);
-	const float final_radial_error_mm = target_radial_mm - final_radial_mm;
 	const float final_z_error_mm = target_z_relative_mm - final_z_relative_mm;
-	final_error_mm = sqrtf(square_f32(final_radial_error_mm) + square_f32(final_z_error_mm));
+	const float final_xy_error_mm = hypotf(target_mm.x_mm - final_radial_mm * cosf(yaw_rad),
+	                                     target_mm.y_mm - final_radial_mm * sinf(yaw_rad));
+	final_error_mm = hypotf(final_xy_error_mm, final_z_error_mm);
 
-	if (target_radial_mm <= ARM_KINEMATICS_IK_NEAR_AXIS_TOLERANCE_MM &&
-	    fabsf(final_radial_error_mm) <= ARM_KINEMATICS_IK_NEAR_AXIS_TOLERANCE_MM &&
+	if (on_yaw_axis && final_xy_error_mm <= ARM_KINEMATICS_IK_NEAR_AXIS_TOLERANCE_MM &&
 	    fabsf(final_z_error_mm) <= ARM_KINEMATICS_IK_TOLERANCE_MM) {
 		return true;
 	}

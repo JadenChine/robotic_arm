@@ -12,6 +12,8 @@ enum ArmKinematics {
     private static let elbowLimit = (-120.0...120.0)
     private static let maxIterations = 36
     private static let toleranceMM = 3.0
+    private static let nearAxisToleranceMM = 25.0
+    private static let yawAxisEpsilonMM = 0.000001
     private static let damping = 18.0
     private static let maxStepRadians = 0.080
     private static let determinantEpsilon = 0.000001
@@ -38,8 +40,22 @@ enum ArmKinematics {
         guard targetMM.count == 3, seedJointAngles.count == 6 else { return seedJointAngles }
 
         let target = clampCartesianTarget(targetMM)
-        let yawRadians = degreesToRadians(clamp(radiansToDegrees(atan2(target[1], target[0])), in: yawLimit))
-        let targetRadialMM = hypot(target[0], target[1])
+        let seedYawDegrees = clamp(seedJointAngles[5], in: yawLimit)
+        var yawDegrees = seedYawDegrees
+        var targetRadialMM = hypot(target[0], target[1])
+        let onYawAxis = targetRadialMM <= yawAxisEpsilonMM
+        if !onYawAxis {
+            let forwardYawDegrees = radiansToDegrees(atan2(target[1], target[0]))
+            let reverseYawDegrees = forwardYawDegrees > 0 ? forwardYawDegrees - 180 : forwardYawDegrees + 180
+            if yawLimit.contains(reverseYawDegrees),
+               !yawLimit.contains(forwardYawDegrees) ||
+                abs(reverseYawDegrees - seedYawDegrees) < abs(forwardYawDegrees - seedYawDegrees) {
+                yawDegrees = reverseYawDegrees
+                targetRadialMM = -targetRadialMM
+            } else {
+                yawDegrees = forwardYawDegrees
+            }
+        }
         let targetZRelativeMM = target[2] - baseZMM
         var pitchAnglesRadians = [
             degreesToRadians(seedJointAngles[4]),
@@ -93,8 +109,19 @@ enum ArmKinematics {
             clampPitchAngles(&pitchAnglesRadians)
         }
 
+        let final = pitchForward(shoulderRadians: pitchAnglesRadians[0],
+                                 elbow1Radians: pitchAnglesRadians[1],
+                                 elbow2Radians: pitchAnglesRadians[2])
+        let yawRadians = degreesToRadians(yawDegrees)
+        let xyErrorMM = hypot(target[0] - final.radialMM * cos(yawRadians),
+                             target[1] - final.radialMM * sin(yawRadians))
+        let zErrorMM = targetZRelativeMM - final.zRelativeMM
+        guard hypot(xyErrorMM, zErrorMM) <= toleranceMM ||
+                (onYawAxis && xyErrorMM <= nearAxisToleranceMM && abs(zErrorMM) <= toleranceMM)
+        else { return seedJointAngles }
+
         var updatedAngles = seedJointAngles
-        updatedAngles[5] = radiansToDegrees(yawRadians)
+        updatedAngles[5] = yawDegrees
         updatedAngles[4] = radiansToDegrees(pitchAnglesRadians[0])
         updatedAngles[3] = radiansToDegrees(pitchAnglesRadians[1])
         updatedAngles[2] = radiansToDegrees(pitchAnglesRadians[2])

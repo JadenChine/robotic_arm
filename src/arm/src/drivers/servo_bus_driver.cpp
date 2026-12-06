@@ -358,17 +358,18 @@ bool ServoBusDriver::moveMultiple(const uint8_t* ids, const int16_t* positions,
     return false;
   }
 
-  // Validate the entire group before queuing anything or broadcasting START.
+  // Validate the entire group before sending any motion commands.
   for (int index = 0; index < count; ++index) {
     if (!isValidServoId(ids[index])) {
       last_packet_error_ = kServoErrorInvalidArgument;
       return false;
     }
   }
+  // The control loop sends only changed joints. Address each move so a
+  // broadcast START cannot trigger an older queued target on another servo.
   for (int index = 0; index < count; ++index) {
-    moveWait(ids[index], positions[index], timeMs);
+    move(ids[index], positions[index], timeMs);
   }
-  startMove(kServoBroadcastId);
   return true;
 }
 

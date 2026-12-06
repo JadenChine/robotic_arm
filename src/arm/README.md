@@ -195,7 +195,9 @@ Direct protocol command behavior:
   clamping, then require minimum strictly below maximum. Invalid requests return
   `SERVO_BUS_STATUS_ERROR_INVALID_ARGUMENT` without sending a packet. The direct
   driver's corresponding last-error code is `kServoErrorInvalidArgument` (`-3`).
-- A multi-servo move validates all IDs before queuing any move or sending START.
+- A direct multi-servo move validates all IDs, then sends an addressed timed
+  move to each requested servo. This keeps dirty-joint updates from triggering
+  old queued targets on other servos.
 - The optional reads for last commanded position/time (command `2`) and LED state
   (command `34`) remain unexposed; current position and queued position/time reads
   are supported. Torque startup behavior remains under application control.
@@ -303,7 +305,9 @@ On each scheduled control tick, the application:
 2. applies per-joint clamp, direction, and offset,
 3. converts deci-degrees (0.1°) to protocol raw position (0..1000),
 4. applies a deadband against last-sent raw values,
-5. sends only dirty joints in one `servo_bus_move_multiple(...)` command.
+5. passes only dirty joints to `servo_bus_move_multiple(...)`. The controller
+   backend sends one group packet. The direct backend sends one addressed
+   packet per joint, about 0.87 ms of wire time each at 115200 baud.
 
 Startup behavior:
 
@@ -528,6 +532,8 @@ immediate reply preservation, no-reply/multi-servo commands, timeouts, invalid
 pin assignments, the board defaults, backend switching and controller packet format.
 Command regression cases also cover LED polarity, discovery replies, invalid
 parameters, movement-time limits, and preservation of centered degree coordinates.
+The Cartesian regression cases cover negative X, Y sweeps across the base axis,
+and yaw continuity on vertical moves.
 These tests and a Pico W firmware build do not establish electrical performance
 on the actual servo chain. The controller path remains the hardware-validated
 setup; the direct path still needs bench verification.
