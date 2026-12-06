@@ -152,17 +152,20 @@ void testHalAndDrivers() {
   assert(rx.empty());
   expectListening();
 
-  // Every no-reply command releases the bus, including each queued move and
-  // the final broadcast start used by the application's multi-servo path.
+  // A dirty-joint batch addresses only its own servos and releases the bus.
   const size_t beforeMoves = wirePackets.size();
-  const uint8_t ids[] = {1, 2};
+  const uint8_t ids[] = {5, 6};
   const int16_t positions[] = {400, 600};
   assert(servo_bus_move_multiple(ids, positions, 2, 120) == SERVO_BUS_STATUS_OK);
+  assert(wirePackets.size() == beforeMoves + 2);
+  assert(wirePackets[beforeMoves] ==
+         std::vector<uint8_t>({0x55, 0x55, 5, 7, arm::kServoMoveTimeWrite, 0x90, 1, 120, 0, 0xe9}));
+  assert(wirePackets[beforeMoves + 1] ==
+         std::vector<uint8_t>({0x55, 0x55, 6, 7, arm::kServoMoveTimeWrite, 0x58, 2, 120, 0, 0x1f}));
+  const int16_t nextPosition = 620;
+  assert(servo_bus_move_multiple(&ids[1], &nextPosition, 1, 120) == SERVO_BUS_STATUS_OK);
   assert(wirePackets.size() == beforeMoves + 3);
-  assert(wirePackets[beforeMoves][4] == arm::kServoMoveTimeWaitWrite);
-  assert(wirePackets[beforeMoves + 1][4] == arm::kServoMoveTimeWaitWrite);
-  assert(wirePackets.back()[2] == arm::kServoBroadcastId);
-  assert(wirePackets.back()[4] == arm::kServoMoveStart);
+  assert(wirePackets.back()[2] == 6 && wirePackets.back()[4] == arm::kServoMoveTimeWrite);
   expectListening();
 
   assert(servo_bus_get_voltage(1, &voltage) == SERVO_BUS_STATUS_ERROR_TIMEOUT);
@@ -277,7 +280,7 @@ void testProtocolCorrections() {
   const uint8_t invalidIds[] = {1, 254};
   const int16_t positions[] = {400, 600};
   assert(servo_bus_move_multiple(invalidIds, positions, 2, 120) == SERVO_BUS_STATUS_ERROR_INVALID_ARGUMENT);
-  assert(wirePackets.size() == beforeInvalid);  // No partial queue or START.
+  assert(wirePackets.size() == beforeInvalid);
   expectListening();
 
   // Valid boundary values still work and reset any preceding argument error.
@@ -294,7 +297,7 @@ void testProtocolCorrections() {
   const uint8_t validIds[] = {0, 253};
   const size_t beforeMoves = wirePackets.size();
   assert(servo_bus_move_multiple(validIds, positions, 2, 65535) == SERVO_BUS_STATUS_OK);
-  assert(wirePackets.size() == beforeMoves + 3);
+  assert(wirePackets.size() == beforeMoves + 2);
   for (size_t index = beforeMoves; index < beforeMoves + 2; ++index) {
     assert(wirePackets[index][7] == 0x30 && wirePackets[index][8] == 0x75);
   }

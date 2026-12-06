@@ -91,10 +91,10 @@ This keeps the home pose vertical and makes increasing X/Y/Z match the documente
 
 ## Inverse Kinematics
 
-IK is split into yaw and planar pitch solve:
+IK solves base yaw and pitch in two steps.
 
-1. Compute desired yaw with `atan2(y, x)` and clamp it to +/-120 degrees.
-2. Reduce the XYZ target to the yaw-aligned pitch plane using radial distance `sqrt(x^2 + y^2)` and `z - shoulder_z`.
+1. Consider the heading from `atan2(y, x)` and its opposite. Use the heading within ±120 degrees that is closest to the seed yaw. Keep the seed yaw when X and Y are both zero.
+2. Use signed radial distance in that heading's pitch plane. The opposite heading uses `-sqrt(x^2 + y^2)` so the pitch chain reaches back toward the requested X and Y. The vertical coordinate is `z - shoulder_z`.
 3. Solve the three pitch joints iteratively with damped least squares.
 
 The planar error vector is:
@@ -145,13 +145,10 @@ Before solving, the target is clamped against simple workspace bounds:
 
 - `Z` is clamped to the ground plane (`Z >= 0`).
 - Targets farther than the full 364 mm reach from the shoulder are scaled back to the reach sphere.
-- Yaw is clamped to the +/-120 degree base-yaw limit.
 
-After those clamps, the solver attempts to converge from the last valid Cartesian solution. If the final error remains above tolerance, `arm_kinematics_inverse()` returns `false`. `main.c` then holds the last valid IK pose instead of applying the failed solution. Wrist/gripper target updates still apply while the IK pose is held.
+After those clamps, the solver starts from the last valid Cartesian solution and checks the final tip position in XYZ. If the error exceeds 3 mm, `arm_kinematics_inverse()` returns `false` and `main.c` holds the last valid IK pose. Wrist/gripper target updates still apply.
 
-For targets very close to the vertical Z axis, exact radial convergence can be unnecessarily strict because many practical folded poses lower Z with a small radial offset. The solver accepts a near-axis result when Z is within tolerance and radial error remains within a small 25 mm band. This keeps the Z slider responsive from home while still preserving hold-last-valid behavior for broader unreachable targets.
-
-This behavior favors predictable motion over chasing every unreachable slider value. It also prevents jumps at workspace boundaries.
+For targets on the vertical Z axis, the solver also accepts up to 25 mm of horizontal error when Z is within 3 mm. This lets the arm lower from the fully extended home pose through folded poses with a small radial offset.
 
 ## Runtime State
 
