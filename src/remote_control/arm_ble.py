@@ -1,12 +1,12 @@
 """MicroPython BLE central for the arm's existing FFF0 GATT service."""
 
 from bluetooth import BLE, UUID
-from time import ticks_add, ticks_diff
+from time import ticks_add, ticks_diff, ticks_ms
 
 CONTROL, OWNER, JOINT_TARGET, CARTESIAN_TARGET = range(4)
 TAKE_CONTROL = b"\x01"
 RELEASE_CONTROL = b"\x02"
-SET_MODE = 0x03
+SET_MODE = 0x03 
 INSUFFICIENT_AUTHORIZATION = 0x08
 
 _SCAN_RESULT = 5
@@ -113,26 +113,34 @@ class ArmLink:
     def _reset(self, now):
         self._idle(now)
         try:
-            self._ble.active(False)
+            if self._ble.active():
+                self._ble.active(False)
         finally:
             self._events.clear()
+            self._retry_at = ticks_add(ticks_ms(), _RETRY_MS)
 
     def close(self, now):
         self.set_enabled(False, now)
 
     def recover(self, now, message):
+        if message != self.error:
+            print("[remote] Bluetooth:", message)
         self.error = message
         self._reset(now)
 
-    def _start_scan(self, now):
+    def _start_scan(self):
         if not self._ble.active():
+            print("[remote] Starting Bluetooth radio")
             self._ble.active(True)
+            print("[remote] Bluetooth radio ready")
         self._candidate = None
         self._state = "scan"
-        self._deadline = ticks_add(now, _SCAN_MS + 1000)
+        # Radio startup is synchronous and can take longer than a scan.
+        self._deadline = ticks_add(ticks_ms(), _SCAN_MS + 1000)
         self._ble.gap_scan(_SCAN_MS, 60000, 30000, False)
 
     def _start_connect(self, now):
+        print("[remote] Connecting to arm")
         self._state = "connect"
         self._deadline = ticks_add(now, _CONNECT_MS)
         self._ble.gap_scan(None)
@@ -209,6 +217,7 @@ class ArmLink:
             self._deadline = None
             self._state = "ready"
             self.error = ""
+            print("[remote] Arm controls ready")
         elif self._request is not None and event in (_READ_RESULT, _READ_DONE, _WRITE_DONE):
             characteristic = self._request
             if data[1] != self._handles[characteristic]:
@@ -233,7 +242,7 @@ class ArmLink:
             if self._state == "scan" and self._candidate is not None:
                 self._start_connect(now)
             elif self._enabled and self._state == "idle" and ticks_diff(now, self._retry_at) >= 0:
-                self._start_scan(now)
+                self._start_scan()
         except OSError as error:
             self.recover(now, str(error))
         return result if self.ready else None

@@ -4,7 +4,9 @@ import utime
 import random
 from math import sin, cos
 
-spi = SPI(0, baudrate=40000000,polarity=0,phase=0,bits=8,sck=2,mosi=3,miso=4)
+# Keep the clock conservative for the panel and its wiring.
+SPI_BAUDRATE = 12_000_000
+spi = SPI(0, baudrate=SPI_BAUDRATE, polarity=0, phase=0, bits=8, sck=2, mosi=3, miso=4)
 def Help():
     print('LCD Library for the 480x320 ST7766 graphics driver')
     print('rev 6/25/24  JSG')
@@ -182,28 +184,29 @@ Font = (    [ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
 
 #clk = Pin(2, Pin.OUT)
 #din = Pin(3, Pin.OUT)
-cs = Pin(5, Pin.OUT)
-dc = Pin(6, Pin.OUT)
-rst = Pin(7, Pin.OUT)
+cs = Pin(5, Pin.OUT, value=1)
+dc = Pin(6, Pin.OUT, value=1)
+rst = Pin(7, Pin.OUT, value=1)
+
+
+def _write(data, data_mode):
+    dc.value(data_mode)
+    cs.value(0)
+    try:
+        spi.write(data)
+    finally:
+        cs.value(1)
+
 
 def Write_cmd(X):
-    dc.value(0)
-    cs.value(0)
-    spi.write(bytearray([X]))
-    cs.value(1)
+    _write(bytes((X,)), 0)
 
 
 def Write_data(X):
-    dc.value(1)
-    cs.value(0)
-    spi.write(bytearray([X]))
-    cs.value(1)
+    _write(bytes((X,)), 1)
 
 def Write16(X):
-    dc.value(1)
-    cs.value(0)
-    spi.write(bytearray([X>>8,X]))
-    cs.value(1)
+    _write(bytes((X >> 8, X & 0xFF)), 1)
 
 def Write16x8(X):
     dc.value(1)
@@ -212,28 +215,19 @@ def Write16x8(X):
     cs.value(1)
 
 def Write16xN(X):
-    dc.value(1)
-    cs.value(0)
-    spi.write(X)
-    cs.value(1)
+    _write(X, 1)
 
 
 #/*Initialize your display and the required peripherals.*/
 def Init():
-    cs.value(0)
-    dc.value(1)
-
     rst.value(1)
     time.sleep(0.005)
     rst.value(0)
     time.sleep(0.015)
     rst.value(1)
-    cs.value(1)
     time.sleep(0.001)
 
-    cs.value(0)
     Write_cmd(0x01)  # Software reset and Delay 150ms
-    cs.value(1)
     time.sleep(0.15)
 
     Write_cmd(0x11)  # Sleep out and Delay 500ms
@@ -406,29 +400,39 @@ def Number(Value, Digits, Decimals, x, y, color1, color0):
     Text(X, x, y, color1, color0)
 
         
+_glyph_buffer = bytearray(16 * 32 * 2)
+_glyph_pixels = (memoryview(_glyph_buffer)[:8 * 16 * 2], _glyph_buffer)
+
+
+def _draw_text(message, x, y, foreground, background, scale):
+    colors = (bytes((background >> 8, background & 0xFF)) * scale,
+              bytes((foreground >> 8, foreground & 0xFF)) * scale)
+    # Expand four font bits at once and reuse one buffer for all characters.
+    patterns = tuple(colors[(bits >> 3) & 1] + colors[(bits >> 2) & 1]
+                     + colors[(bits >> 1) & 1] + colors[bits & 1]
+                     for bits in range(16))
+    half_row = 8 * scale
+    row_bytes = 2 * half_row
+    width = 8 * scale
+    height = 16 * scale
+
+    for char in message:
+        index = ord(char)
+        rows = Font[index if index < len(Font) else ord("?")]
+        offset = 0
+        for row in rows:
+            left, right = patterns[row >> 4], patterns[row & 0x0F]
+            for _ in range(scale):
+                _glyph_buffer[offset:offset + half_row] = left
+                _glyph_buffer[offset + half_row:offset + row_bytes] = right
+                offset += row_bytes
+        Address_Set(x, y, x + width - 1, y + height - 1)
+        Write16xN(_glyph_pixels[scale - 1])
+        x += width
+
+
 def Text(Message, x, y, color1, color0):
-    global Font
-    N = len(Message)
-    Con_high = color1 >> 8
-    Con_low = color1 & 0xFF
-    Coff_high = color0 >> 8
-    Coff_low = color0 & 0xFF
-      
-    for k in range(0,N):
-        Array = Font[ord(Message[k])]
-        Address_Set(x+k*8,y,x+k*8+7,y+15)
-        X = bytearray()
-        for j in range(0,16):
-            Aj = Array[j]
-            for i in range(0,8):
-                if((Aj & (0x80>>i)) > 0):
-                    X.append(Con_high)
-                    X.append(Con_low)
-                else:
-                    X.append(Coff_high)
-                    X.append(Coff_low)
-                        
-        Write16xN(X)
+    _draw_text(Message, x, y, color1, color0, 1)
                    
 # -- Scaling = 2
       
@@ -446,33 +450,7 @@ def Number2(Value, Digits, Decimals, x, y, color1, color0):
     Text2(X, x, y, color1, color0)
         
 def Text2(Message, x, y, color1, color0):
-    global Font
-    N = len(Message)
-    Con_high = color1 >> 8
-    Con_low = color1 & 0xFF
-    Coff_high = color0 >> 8
-    Coff_low = color0 & 0xFF
-      
-    for k in range(0,N):
-        Array = Font[ord(Message[k])]
-        Address_Set(x+k*16,y,x+k*16+15,y+31)
-        X = bytearray()
-        for j in range(0,16):
-            Aj = Array[j]
-            for i2 in range(1,3):
-                for i in range(0,8):
-                    if((Aj & (0x80>>i)) > 0):
-                        X.append(Con_high)
-                        X.append(Con_low)
-                        X.append(Con_high)
-                        X.append(Con_low)
-                    else:
-                        X.append(Coff_high)
-                        X.append(Coff_low)
-                        X.append(Coff_high)
-                        X.append(Coff_low)
-                        
-        Write16xN(X)
+    _draw_text(Message, x, y, color1, color0, 2)
                             
 def Number3(Value, Digits, Decimals, x, y, color1, color0):
     print('Please use LCD_16x24y library for this funciton')
@@ -493,17 +471,16 @@ def Text4(Message, x, y, color1, color0):
 # ---------------------
 
 def Clear(color):
+    strip_rows = 4
+    strip = bytes((color >> 8, color & 0xFF)) * (480 * strip_rows)
     Address_Set(0, 0, 479, 319)
-    Ch = color >> 8
-    Cl = color & 0xFF
-    X = bytearray()
-    for i in range(0,480):
-        X.append(Ch)
-        X.append(Cl)
-    StartWrite()
-    for i in range(0,320):
-        Write16xN(X)
-    EndWrite()
+    dc.value(1)
+    cs.value(0)
+    try:
+        for _ in range(320 // strip_rows):
+            spi.write(strip)
+    finally:
+        cs.value(1)
     
 def Solid_Box(x1, y1, x2, y2, color):
     Address_Set(x1, y1, x2, y2)

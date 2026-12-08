@@ -12,8 +12,11 @@ class ControllerUI:
         self._warning = LCD.RGB(255, 193, 100)
         self._fields = {}
 
+        print("[remote] LCD reset")
         LCD.Init()
+        print("[remote] LCD clear")
         LCD.Clear(self._background)
+        print("[remote] Drawing title and button labels")
         self._field("Arm remote", 12, 8, 14, self._text, large=True)
         for index, hint in enumerate(button_hints):
             x = 12 + (index % 2) * 240
@@ -46,8 +49,11 @@ class ControllerUI:
         draw = LCD.Text2 if large else LCD.Text
         draw(text, x, y, color, self._background)
 
-    def render(self, connection, ownership, cartesian, dial_map, joints, xyz, message):
+    def show_connection(self, connection):
         self._field(connection, 12, 48, 28, self._muted)
+
+    def render(self, connection, ownership, cartesian, dial_map, joints, xyz, message):
+        self.show_connection(connection)
         color = self._accent if ownership == "In control" else self._muted
         self._field(ownership, 252, 48, 27, color)
         title = "Cartesian targets" if cartesian else "Joint targets"

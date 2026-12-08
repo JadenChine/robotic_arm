@@ -15,6 +15,8 @@ from controller_kinematics import (
 
 # Dial order is physical. Each row gives (A GPIO, B GPIO, direction, edges per click).
 # Set direction to -1 to reverse a dial. Set edges per click to match its detents.
+# The remote's encoder common terminals are wired to ground.
+ENCODER_PULL = machine.Pin.PULL_UP
 ENCODERS = (
     (27, 28, 1, 4),
     (22, 26, 1, 4),
@@ -25,16 +27,17 @@ ENCODERS = (
 )
 JOINT_DIALS = ("J1", "J2", "J3", "J4", "J5", "J6")
 CARTESIAN_DIALS = ("X", "Y", "Z", "J1", "J2", None)
-JOINT_STEP_DECI_DEGREES = 10
-CARTESIAN_STEP_MM = 2
+JOINT_STEP_DECI_DEGREES = 30
+CARTESIAN_STEP_MM = 6
 
 # Button order is physical. Each row gives (GPIO, pressed level, tap, hold).
+# The push switches also close to ground, so a press reads 0 with a pull-up.
 # Actions are "mode", "ownership", "center", "connection", or None.
 BUTTONS = (
-    (8, 1, "mode", None),
-    (9, 1, "ownership", None),
-    (10, 1, None, "center"),
-    (11, 1, "connection", None),
+    (8, 0, "mode", None),
+    (9, 0, "ownership", None),
+    (10, 0, None, "center"),
+    (11, 0, "connection", None),
 )
 DEBOUNCE_MS = 25
 HOLD_MS = 700
@@ -57,13 +60,15 @@ class Encoder:
     def __init__(self, a, b, direction, edges_per_click):
         if direction not in (-1, 1) or not 1 <= edges_per_click <= 4:
             raise ValueError("Expected encoder direction +/-1 and 1-4 edges per click")
-        self._a = machine.Pin(a, machine.Pin.IN, machine.Pin.PULL_DOWN)
-        self._b = machine.Pin(b, machine.Pin.IN, machine.Pin.PULL_DOWN)
+        self._a = machine.Pin(a, machine.Pin.IN, ENCODER_PULL)
+        self._b = machine.Pin(b, machine.Pin.IN, ENCODER_PULL)
         self._direction = direction
         self._edges_per_click = edges_per_click
+        self._previous = self._edges = self._clicks = 0
+
+    def enable(self):
         self._previous = (self._a.value() << 1) | self._b.value()
-        self._edges = 0
-        self._clicks = 0
+        self._edges = self._clicks = 0
         trigger = machine.Pin.IRQ_RISING | machine.Pin.IRQ_FALLING
         handler = self._edge
         self._a.irq(handler, trigger, hard=True)
@@ -89,12 +94,7 @@ class Encoder:
         machine.enable_irq(irq)
         return clicks * self._direction
 
-    def clear(self):
-        irq = machine.disable_irq()
-        self._edges = self._clicks = 0
-        machine.enable_irq(irq)
-
-    def close(self):
+    def disable(self):
         self._a.irq(handler=None)
         self._b.irq(handler=None)
 
@@ -110,6 +110,10 @@ class Button:
         self._changed_at = ticks_ms()
         # A button held through boot must be released before its first action.
         self._pressed_at = None
+
+    @property
+    def pressed(self):
+        return self._pressed
 
     def poll(self, now):
         pressed = self._pin.value() == self._pressed_level
@@ -137,9 +141,9 @@ class Button:
 
 
 class Controller:
-    def __init__(self, link, now):
+    def __init__(self, link, now, enabled=True):
         self.link = link
-        self.enabled = True
+        self.enabled = enabled
         self._was_ready = False
         self._pending = None
         self._intent = None
@@ -147,7 +151,7 @@ class Controller:
         self._send_at = now
         self._last_target = CARTESIAN_TARGET
         self._reset_motion()
-        self.link.set_enabled(True, now)
+        self.link.set_enabled(enabled, now)
 
     def _reset_motion(self):
         self.owner = False
@@ -269,7 +273,9 @@ class Controller:
             self._verify_claim = True
         elif operation in ("owner", "verify"):
             self._verify_claim = False
-            if not owner_value:
+            if operation == "verify" and owner_value:
+                print("[remote] Control granted")
+            elif not owner_value:
                 if self.owner or operation == "verify":
                     previously_owned = self.owner
                     self._reset_motion()
@@ -279,8 +285,10 @@ class Controller:
         elif operation == "release":
             self._reset_motion()
             self._poll_at = now
+            print("[remote] Control released")
         elif operation == "mode":
             self._apply_mode(value)
+            print("[remote] Mode confirmed:", "Cartesian" if value == CARTESIAN else "Joint")
         elif operation == "joints":
             self._sent_joints = value
             if self.mode == JOINT:
@@ -350,6 +358,7 @@ class Controller:
 
         self._intent = None
         if intent == "take":
+            print("[remote] Requesting control")
             self._request(now, "take", CONTROL, TAKE_CONTROL)
         elif intent == "release":
             self._request(now, "release", CONTROL, RELEASE_CONTROL)
@@ -386,6 +395,7 @@ def _button_hints():
 
 
 def run():
+    print("[remote] Loading LCD driver")
     from controller_ui import ControllerUI
 
     joint_roles = ("J1", "J2", "J3", "J4", "J5", "J6")
@@ -397,29 +407,47 @@ def run():
         raise ValueError("The display supports up to six buttons")
 
     ui = ControllerUI(_button_hints())
+    ui.show_connection("Starting inputs")
+    print("[remote] LCD ready. Starting inputs.")
     micropython.alloc_emergency_exception_buf(100)
     encoders = [Encoder(*config) for config in ENCODERS]
     buttons = [Button(*config) for config in BUTTONS]
+    # Hold the connection button during power-up to isolate the LCD and radio.
+    start_paused = any(
+        button.pressed and "connection" in (button.tap, button.hold)
+        for button in buttons
+    )
+
     now = ticks_ms()
     link = ArmLink(ARM_NAME, ARM_ADDRESS)
-    controller = Controller(link, now)
-    display_at = now
+    controller = Controller(link, now, enabled=not start_paused)
+    connection = link.status if start_paused else "Starting Bluetooth"
+    ui.render(connection, controller.ownership, False, JOINT_DIALS,
+              controller.joints, controller.xyz, controller.message)
+    print("[remote]", connection)
+    display_at = ticks_ms()
+    encoders_enabled = False
     try:
         while True:
             now = ticks_ms()
-            was_enabled = controller.motion_enabled
             for button in buttons:
                 action = button.poll(now)
                 if action is not None:
                     controller.press(action, now)
             controller.tick(now)
 
-            if was_enabled and controller.motion_enabled:
+            # Encoder movements are discarded until we own a confirmed mode.
+            motion_enabled = controller.motion_enabled
+            if motion_enabled != encoders_enabled:
+                for encoder in encoders:
+                    if motion_enabled:
+                        encoder.enable()
+                    else:
+                        encoder.disable()
+                encoders_enabled = motion_enabled
+            if motion_enabled:
                 for index, encoder in enumerate(encoders):
                     controller.turn(index, encoder.read())
-            else:
-                for encoder in encoders:
-                    encoder.clear()
 
             if ticks_diff(now, display_at) >= 0:
                 cartesian = controller.mode == CARTESIAN
@@ -432,7 +460,7 @@ def run():
             sleep_ms(5)
     finally:
         for encoder in encoders:
-            encoder.close()
+            encoder.disable()
         link.close(ticks_ms())
 
 
