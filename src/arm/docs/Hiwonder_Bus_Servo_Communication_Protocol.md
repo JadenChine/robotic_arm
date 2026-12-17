@@ -1,5 +1,7 @@
 # Hiwonder Bus Servo Communication Protocol
-**Shenzhen Hiwonder Technology Co,Ltd**
+**Shenzhen Hiwonder Technology Co., Ltd.**
+
+This vendor packet reference applies to the direct servo backend. See the [firmware wiring guide](../README.md#direct-bus-buffer-wiring) for the Pico’s two-buffer circuit and [`servo_bus_driver.cpp`](../src/drivers/servo_bus_driver.cpp) for the commands implemented by this project.
 
 ---
 

@@ -1,90 +1,53 @@
 # SD403_Sp26_05 Robotic Arm
 
-This repository houses the code and files related to SD403_Sp26_05. This design project sets up the controls and kinematics of a 6 DOF robotic arm.
+This senior design project controls a six-joint robotic arm. The Mac app and the handheld remote send commands over Bluetooth Low Energy (BLE) to the arm’s Pico W. The Python simulation runs on its own and models the four joints that position the tip.
 
-## Repository Layout
+## Run the simulation
 
-- `src/`: Embedded and hardware-facing code.
-- `sim/`: Python simulation, visualization, and simulation tests.
+The simulation is the quickest way to try the project without hardware. Follow the [simulation setup](sim/README.md#run) to install dependencies, then open the interactive 3D viewer from the repository root.
 
-## Simulation Quick Start
-
-From the repository root:
-
-```bash
-pipenv run python sim/scripts/manual_control.py
-pipenv run python sim/scripts/automated_demo.py
-pipenv run python sim/scripts/test_arm.py
+```sh
+.venv/bin/python sim/scripts/manual_control.py
 ```
 
-## Pico Project Quick Start
+The simulation guide also lists the automated demo and model tests.
 
-The Pico firmware lives in `src/arm/`.
+## Program the arm’s Pico W
 
-From that directory:
+Install CMake, a build tool such as Make or Ninja, Python 3, the Arm GNU toolchain (`arm-none-eabi-gcc` and `arm-none-eabi-g++`), and `picotool`. Run these commands from the repository root.
 
-```bash
-cmake -S . -B build
-cmake --build build
+```sh
+git submodule update --init --recursive src/pico-sdk
+cmake -S src/arm -B src/arm/build -DPICO_BOARD=pico_w
+cmake --build src/arm/build
 ```
 
-To flash the generated UF2 after building:
+Hold **BOOTSEL** while plugging the arm’s Pico W into USB, then copy `src/arm/build/robotic_arm.uf2` to the **RPI-RP2** drive. The board restarts and advertises as **ArmCtrl**.
 
-```bash
-./scripts/build_and_flash.sh
-./scripts/build_and_flash.sh --connect
+The build defaults to the **buffered direct servo bus**. For the **xArm controller board** used in hardware testing, select the controller backend before building. The [firmware guide](src/arm/README.md#servo-hardware) identifies the setting and wiring for both paths. The arm commands its centered pose at startup.
+
+## Run the Mac app
+
+On macOS 13 or later with Swift 5.10 or later, start the app from the repository root.
+
+```sh
+swift run --package-path src/mac-app
 ```
 
-To open the USB serial monitor directly:
+Allow Bluetooth access, connect to **ArmCtrl**, and select **Take Control**. Use the joint sliders or select **Cartesian Control** to move the tip in X, Y, and Z. See the [Mac app guide](src/mac-app/README.md) for the controls.
 
-```bash
-./scripts/serial_connect.sh
-```
+## Set up the handheld remote
 
-The `build/` directory will typically contain the CMake cache and generated build system files, intermediate object files, dependency metadata, the linked ELF image, and the exported outputs such as `.uf2`, `.bin`, `.hex`, `.map`, and `.dis` files.
+Use a separate Pico W. Flash the [Pico W MicroPython firmware](https://micropython.org/download/RPI_PICO_W/), copy the six active Python files from [`src/remote_control/`](src/remote_control/README.md#install) to the board, then reset it. It runs `main.py` at startup and looks for **ArmCtrl**. Press **B2** to take control.
 
-## Initial Servo Control Bootstrap
+## Where things are stored
 
-The arm firmware includes a backend-agnostic servo-bus HAL and an application-layer joint-target control loop under `src/arm/`.
+| Location | What’s there |
+| --- | --- |
+| [`sim/model/`](sim/model/) and [`sim/scripts/`](sim/scripts/) | Arm dimensions and limits in `robot_params.py`, the kinematics model and constraints, plus the viewer, demo waypoints, and tests. |
+| [`src/arm/`](src/arm/README.md) | Pico W firmware. `main.c` holds the control loop and joint calibration, `src/platform/servo_platform_config.h` holds the hardware defaults, and `docs/` holds the protocol references. |
+| [`src/mac-app/`](src/mac-app/README.md) | SwiftUI and CoreBluetooth sources in `src/`. Swift build products are stored in `.build/` within this directory. |
+| [`src/remote_control/`](src/remote_control/README.md) | MicroPython sources, with button and dial assignments in `controller.py`. The copied scripts live on the remote’s flash filesystem. |
+| [`src/flowcharts/`](src/flowcharts/) | Software flowcharts and an annotated repository tree. Open the HTML files locally in a browser. |
 
-### Architecture
-
-- `src/arm/src/platform/`: Pico-specific UART transport and hardware defaults
-- `src/arm/src/drivers/`: internal HiWonder packet protocol driver
-- `src/arm/src/hal/`: C-facing hardware abstraction layer for the rest of the arm firmware
-- `src/arm/main.c`: 6-joint periodic target controller + heartbeat LED; BLE runs on core1 on Pico W
-
-For detailed firmware behavior and the BLE protocol, see `src/arm/README.md` and `src/arm/docs/BLE_README.md`.
-
-The reference code in `src/HiBusServo/` is used only as source material during the port. The long-term arm firmware should depend on the `src/arm/` implementation instead.
-
-### Default hardware assumptions
-
-- Servo bus backend: direct servo mode
-- Servo bus UART index: `0`
-- Servo bus baud rate: `115200`
-- Servo bus TX: GP0 (Pico header pin 1)
-- Servo bus RX: GP1 (Pico header pin 2)
-- Active-HIGH TX_EN: GP2 (Pico header pin 4)
-- Active-HIGH RX_EN: GP3 (Pico header pin 5)
-- Default servo ID (for low-level tools): `1`
-- Status LEDs: yellow heartbeat on GP17, green Pico power on GP18, and blue
-  indicators for Bluetooth control (GP19), joint mode (GP20), and Cartesian
-  mode (GP21)
-
-These defaults are centralized in `src/arm/src/platform/servo_platform_config.h`.
-See `src/arm/README.md` for direct bus buffer wiring, xArm controller backend
-selection, turnaround timing and host regression tests.
-
-### Environment requirements
-
-To build the Pico firmware on a new machine, you need a working Pico toolchain in addition to the SDK submodule:
-
-- `arm-none-eabi-gcc`
-- a working CMake generator such as `ninja` or `make`
-
-The USB serial helper script also expects Python with `pyserial` available. It will use `pipenv run python` when `pipenv` exists, otherwise it falls back to `python3`.
-
-### Current status
-
-This is the bootstrap for the low-level servo HAL only. It is intended to prove transport, packet handling, basic motion, and telemetry before adding joint mapping, calibration, or higher-level arm motion logic.
+Live joint and XYZ targets are held in memory during operation. The controllers use target-based pose estimates, and the simulation generates its motion from the scripts. There is no project database or recorded-run dataset. The arm build uses the Pico SDK submodule at `src/pico-sdk/`. The `src/HiBusServo/` submodule is a reference library.

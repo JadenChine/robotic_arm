@@ -72,7 +72,7 @@
     <header>
       <p class="eyebrow">Robotic arm / Software overview</p>
       <h1>From slider to servo</h1>
-      <p>Three high-level views of the Mac controller, Bluetooth link, and Pico firmware.</p>
+      <p>How the Mac app and handheld remote send commands to the arm’s Pico W.</p>
     </header>
 
     <section class="chart" aria-labelledby="mac-title">
@@ -119,14 +119,14 @@
 
     <section class="chart ble" aria-labelledby="ble-title">
       <div class="chart-heading"><span class="number">02</span><div>
-        <h2 id="ble-title">Bluetooth: Mac ↔ Pico</h2>
-        <p class="summary">BLE = Bluetooth Low Energy. The Mac is the central; the Pico is the peripheral.</p>
+        <h2 id="ble-title">Bluetooth control</h2>
+        <p class="summary">The Mac app and handheld remote are Bluetooth Low Energy centrals. The arm’s Pico W is the peripheral.</p>
       </div></div>
       <div class="diagram">
         <svg viewBox="0 0 960 385" role="img" aria-labelledby="ble-svg-title ble-svg-desc" xmlns="http://www.w3.org/2000/svg">
           <title id="ble-svg-title">Bluetooth interaction flow</title>
-          <desc id="ble-svg-desc">The Pico advertises ArmCtrl service FFF0. The Mac scans and connects. Control commands travel from Mac to Pico; ownership status is read back. The latest Take Control request becomes owner. Joint and XYZ packets from the owner are checked and queued for the Pico control loop. Non-owner target packets are ignored. Owner release or disconnection queues a safe pose.</desc>
-          <text class="lane" x="225" y="22">MAC APPLICATION</text><text class="lane" x="735" y="22">ARM PICO</text>
+          <desc id="ble-svg-desc">The arm Pico W advertises ArmCtrl service FFF0. Either controller can scan and connect, request control, and read back ownership status. The latest successful claim takes ownership. The arm checks and queues target packets from the owner. Owner release or disconnect queues the centered pose.</desc>
+          <text class="lane" x="225" y="22">MAC APP OR HANDHELD REMOTE</text><text class="lane" x="735" y="22">ARM PICO W</text>
           <path class="edge" d="M540 74H420"/><text class="label" x="480" y="65">advertise</text>
           <path class="edge" d="M420 114H540"/><text class="label" x="480" y="105">connect</text>
           <path class="edge" d="M420 185H540"/><text class="label" x="480" y="176">commands</text>
@@ -143,7 +143,7 @@
           <text class="detail" x="735" y="94"><tspan x="735">Broadcast the arm's name and control service</tspan><tspan x="735" dy="16">so nearby controllers can find and connect to it.</tspan></text>
           <rect class="node" x="30" y="159" width="390" height="84" rx="9"/>
           <text x="225" y="184">Take / release control · set mode</text>
-          <text class="detail" x="225" y="206"><tspan x="225">Send ownership and mode requests, and check</tspan><tspan x="225" dy="16">every 0.5 s whether this Mac still has control.</tspan></text>
+          <text class="detail" x="225" y="206"><tspan x="225">Send ownership and mode requests, and check</tspan><tspan x="225" dy="16">every 0.5 s whether this client still has control.</tspan></text>
           <rect class="node" x="540" y="159" width="390" height="84" rx="9"/>
           <text x="735" y="184">Track one current owner</text>
           <text class="detail" x="735" y="206"><tspan x="735">Accept movement commands from one controller;</tspan><tspan x="735" dy="16">a new Take Control request replaces the owner.</tspan></text>
@@ -155,8 +155,8 @@
           <text class="detail" x="735" y="328"><tspan x="735">Ignore targets from other controllers and pass</tspan><tspan x="735" dy="16">valid owner commands to the arm's control loop.</tspan></text>
         </svg>
       </div>
-      <p class="note"><strong>Owner releases or disconnects →</strong> Pico clears ownership and queues the safe pose (all logical joint targets = 0°). There is no inactivity timeout. The return path reports ownership, not measured arm position.</p>
-      <p class="sources">Code: <a href="../mac-app/src/BLEManager.swift">BLEManager.swift</a> · <a href="../arm/src/ble/arm_ble_interface.c">arm_ble_interface.c</a> · <a href="../arm/src/ble/arm_control_service.gatt">arm_control_service.gatt</a></p>
+      <p class="note"><strong>Owner releases or disconnects →</strong> Pico clears ownership and queues the centered pose (all logical joint targets = 0°). The status read reports ownership for the requesting connection. Ownership has no inactivity timeout.</p>
+      <p class="sources"><a href="../arm/docs/BLE_README.md">BLE protocol</a> · <a href="../mac-app/src/BLEManager.swift">Mac client</a> · <a href="../remote_control/arm_ble.py">Handheld client</a> · <a href="../arm/src/ble/arm_ble_interface.c">Arm BLE server</a></p>
     </section>
 
     <section class="chart pico" aria-labelledby="pico-title">
