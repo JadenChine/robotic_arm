@@ -1,4 +1,4 @@
-# SD403_Sp26_05 Robotic Arm
+# SD405_Fa26_05 Robotic Arm
 
 This senior design project controls a six-joint robotic arm. The Mac app and the handheld remote send commands over Bluetooth Low Energy (BLE) to the arm’s Pico W. The Python simulation runs on its own and models the four joints that position the tip.
 
