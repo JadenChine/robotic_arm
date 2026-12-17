@@ -1,166 +1,38 @@
-# Cartesian Kinematics Module
+# Cartesian kinematics
 
-This directory contains the firmware-side kinematics implementation used by Cartesian XYZ control mode.
+[`arm_kinematics.c`](../src/kinematics/arm_kinematics.c) converts between four logical joint angles and the XYZ position of the modeled tip. Its interface uses degrees and millimeters, and its trigonometry uses radians. The right-handed frame places the floor at Z = 0 and the shoulder at `(0, 0, 65)` mm. Positive yaw turns +X toward +Y about +Z. The three pitch axes are parallel to local +Y after yaw. See the [simulation reference](../../../sim/README.md#coordinate-frame-and-joint-signs) for the joint pivots, zero positions, and examples.
 
-The module is intentionally small and self-contained. It does not know about BLE, UART, servo IDs, controller-board packets, or real servo pulse positions. Its job is only to convert between the simulation's 4-DOF logical positioning chain and a Cartesian tip position in millimeters.
+| Simulation joint | Real joint | Logical angle range |
+| --- | --- | --- |
+| J1, base yaw about +Z | J6 | ±120° |
+| J2, shoulder pitch | J5 | ±90° |
+| J3, first elbow pitch | J4 | ±120° |
+| J4, second elbow pitch | J3 | ±120° |
 
-## Coordinate Frame
+Real J1 and J2 remain under wrist and gripper control. [`main.c`](../main.c) copies the four solver angles into the mapped logical targets without changing their signs. The servo output layer later reverses real J4 to account for its mounting. Sim J3 and real J4 therefore have the same positive **logical** angle.
 
-The coordinate system matches `sim/README.md` and `sim/model/arm_model.py`:
+## Forward kinematics
 
-- Origin: ground reference at `(0, 0, 0)` mm.
-- XY plane: floor plane.
-- Z axis: positive upward.
-- Shoulder/base joint position: `(0, 0, 65)` mm.
-- Home pose `[0, 0, 0, 0]` points straight up and places the tip at `(0, 0, 429)` mm.
-
-The 4-DOF chain used for position control is:
-
-1. Sim Joint 1: base yaw about world +Z.
-2. Sim Joint 2: shoulder pitch.
-3. Sim Joint 3: first elbow pitch.
-4. Sim Joint 4: second elbow pitch.
-
-The pitch joints all live in the yaw-rotated vertical plane. Positive pitch follows the simulation convention: shoulder positive moves from vertical toward forward +X, and positive elbow angles bend forward in the same plane.
-
-## Link Model
-
-The link dimensions are the simulation defaults:
-
-| Parameter | Value |
-| --- | ---: |
-| Shoulder height | `65 mm` |
-| Link 1 | `101 mm` |
-| Link 2 | `95 mm` |
-| Link 3 | `168 mm` |
-| Total reach | `364 mm` |
-
-The wrist and gripper are excluded from XYZ math. Link 3 is treated as the rigid final positioning link, as in the simulation.
-
-## Real Joint Mapping
-
-The IK solution is returned in simulation joint order, then `main.c` maps it into the real arm's logical target registers:
-
-| Simulation joint | Meaning | Real joint | Target register |
-| --- | --- | ---: | --- |
-| Sim J1 | Base yaw | Joint 6 | `g_joint_target_deci_deg[5]` |
-| Sim J2 | Shoulder pitch | Joint 5 | `g_joint_target_deci_deg[4]` |
-| Sim J3 | Elbow 1 | Joint 4 | `g_joint_target_deci_deg[3]` |
-| Sim J4 | Elbow 2 | Joint 3 | `g_joint_target_deci_deg[2]` |
-
-Real Joints 1 and 2 are wrist/gripper joints. Cartesian mode leaves them manually controlled through the existing joint-target packet.
-
-The kinematics module outputs logical degrees. Hardware-specific polarity and offset remain in the existing joint transform table in `main.c`, so the same clamp/direction/deadband/UART pipeline is used in both control modes.
-
-## Forward Kinematics
-
-The module uses the same equations as `ThreeLinkArm.get_all_joint_positions()` in the Python simulation.
-
-Let:
-
-- `theta0` = base yaw.
-- `theta1` = shoulder pitch.
-- `theta2` = elbow 1 pitch.
-- `theta3` = elbow 2 pitch.
-- `L1`, `L2`, `L3` = link lengths.
-
-The pitch angles of each link relative to the horizontal plane are:
+Let `q1…q4` be model joint angles in radians and `L1…L3 = 101, 95, 168 mm`. The angles `p1…p3` are each link’s elevation measured from the forward horizontal direction in the yaw plane.
 
 ```text
-pitch1 = pi/2 - theta1
-pitch2 = pitch1 - theta2
-pitch3 = pitch2 - theta3
+p1 = π/2 - q2
+p2 = p1 - q3
+p3 = p2 - q4
+r  = L1 cos(p1) + L2 cos(p2) + L3 cos(p3)
+z  = 65 + L1 sin(p1) + L2 sin(p2) + L3 sin(p3)
+x  = r cos(q1)
+y  = r sin(q1)
 ```
 
-The yaw-plane radial distance and vertical offset from the shoulder are:
+Positive pitch decreases each affected link’s elevation in the pitch plane. The signed radial distance `r` can be negative when the tip is behind the yaw heading. Home is `(0, 0, 429)` mm.
 
-```text
-r = L1*cos(pitch1) + L2*cos(pitch2) + L3*cos(pitch3)
-z = L1*sin(pitch1) + L2*sin(pitch2) + L3*sin(pitch3)
-```
+## Inverse kinematics
 
-World coordinates are then:
+1. Raise a requested Z below zero to the floor, then project targets more than 364 mm from the shoulder onto that radius. This bounds the **tip target**. The solver has no full-chain collision check or tool-orientation constraint.
+2. Compare `atan2(y, x)` with its opposite heading. Of the headings within ±120°, choose the one closest to the seed yaw. Use negative `r` for the opposite heading and keep the seed yaw when X and Y are zero.
+3. Solve for three pitches in the yaw plane using damped least squares on the radial and vertical tip error. Each iteration caps the joint step and applies joint limits. A nearly straight seed can use a two-link approximation combining links 2 and 3 to start bending. The firmware normally accepts up to 3 mm of XYZ error. On the yaw axis it also accepts up to 25 mm of horizontal error if the vertical error is within 3 mm.
 
-```text
-x = r*cos(theta0)
-y = r*sin(theta0)
-z_world = shoulder_z + z
-```
+Entering Cartesian mode seeds from the current commanded joint targets. Later solves start from the last valid solution. A failed solve holds the four previous positioning targets and leaves the wrist and gripper responsive. The Mac app and remote use local pose estimates when switching modes. The firmware runs its own solve for motion commands.
 
-This keeps the home pose vertical and makes increasing X/Y/Z match the documented simulation frame.
-
-## Inverse Kinematics
-
-IK solves base yaw and pitch in two steps.
-
-1. Consider the heading from `atan2(y, x)` and its opposite. Use the heading within ±120 degrees that is closest to the seed yaw. Keep the seed yaw when X and Y are both zero.
-2. Use signed radial distance in that heading's pitch plane. The opposite heading uses `-sqrt(x^2 + y^2)` so the pitch chain reaches back toward the requested X and Y. The vertical coordinate is `z - shoulder_z`.
-3. Solve the three pitch joints iteratively with damped least squares.
-
-The planar error vector is:
-
-```text
-error = [target_r - current_r,
-         target_z - current_z]
-```
-
-The 2x3 Jacobian maps small shoulder/elbow changes to radial and vertical tip motion:
-
-```text
-d(r)/d(theta1) = L1*sin(pitch1) + L2*sin(pitch2) + L3*sin(pitch3)
-d(r)/d(theta2) =                 L2*sin(pitch2) + L3*sin(pitch3)
-d(r)/d(theta3) =                                  L3*sin(pitch3)
-
-d(z)/d(theta1) = -L1*cos(pitch1) - L2*cos(pitch2) - L3*cos(pitch3)
-d(z)/d(theta2) =                   -L2*cos(pitch2) - L3*cos(pitch3)
-d(z)/d(theta3) =                                      -L3*cos(pitch3)
-```
-
-The damped least-squares step is:
-
-```text
-delta = J^T * inverse(J*J^T + lambda^2*I) * error
-```
-
-The implementation uses a 2x2 inverse for `J*J^T + lambda^2*I`, which avoids a general matrix library. Each per-iteration joint step is capped before applying joint clamps. This limits sudden changes when the target is moved quickly or when the arm is near a singular posture.
-
-When solving from the vertical home pose, the module uses a closed-form two-link seed that treats Links 2 and 3 as one temporary combined forearm. This gives the iterative solver a useful starting bend for forward/downward or vertical-down targets instead of starting exactly on the singular straight-up posture.
-
-## Joint Limits
-
-The firmware IK uses simulation limits:
-
-| Joint | Limit |
-| --- | ---: |
-| Base yaw | `-120 deg` to `+120 deg` |
-| Shoulder pitch | `-90 deg` to `+90 deg` |
-| Elbow 1 | `-120 deg` to `+120 deg` |
-| Elbow 2 | `-120 deg` to `+120 deg` |
-
-The downstream real-joint target pipeline still applies the firmware's per-joint logical limits before converting to raw servo positions.
-
-## Unreachable Targets
-
-Before solving, the target is clamped against simple workspace bounds:
-
-- `Z` is clamped to the ground plane (`Z >= 0`).
-- Targets farther than the full 364 mm reach from the shoulder are scaled back to the reach sphere.
-
-After those clamps, the solver starts from the last valid Cartesian solution and checks the final tip position in XYZ. If the error exceeds 3 mm, `arm_kinematics_inverse()` returns `false` and `main.c` holds the last valid IK pose. Wrist/gripper target updates still apply.
-
-For targets on the vertical Z axis, the solver also accepts up to 25 mm of horizontal error when Z is within 3 mm. This lets the arm lower from the fully extended home pose through folded poses with a small radial offset.
-
-## Runtime State
-
-`main.c` owns the stateful parts:
-
-- Current mode: joint or Cartesian.
-- Last valid Cartesian IK solution.
-- Last accepted/clamped Cartesian target.
-- Whether IK is currently holding after a failed solve.
-
-The kinematics module itself is stateless: each FK/IK call receives all required inputs and writes outputs through caller-provided structs.
-
-## Calibration Notes
-
-The constants in this module match the simulation, not a measured physical calibration. If later testing shows a fixed offset or sign mismatch on real hardware, prefer adjusting the real-joint mapping or joint transform table in `main.c` first. The BLE packet format and the macOS UI should not need to change for calibration.
+[`arm_kinematics_test.c`](../tests/arm_kinematics_test.c) checks negative-X reach, yaw continuity through Y sweeps, and vertical moves.

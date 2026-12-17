@@ -1,281 +1,54 @@
+# Python arm simulation
 
-# 3-Link Robotic Arm Simulation
-A modular Python simulation framework for a 4-DOF robotic arm built using the Robotics Toolbox for Python.
+The simulation models the four positioning joints of the arm using Robotics Toolbox for Python and displays them in Matplotlib. The arm firmware uses the same geometry and angle conventions for Cartesian tip control.
 
-## Table of Contents
-- [Overview](#overview)
-- [Detailed Arm Kinematics & Physical Description](#detailed-arm-kinematics--physical-description)
-  - [Physical Configuration](#physical-configuration)
-  - [Link Specifications](#link-specifications)
-  - [Joint Specifications (Detailed)](#joint-specifications-detailed)
-  - [Motion Conventions (Industry Standard)](#motion-conventions-industry-standard)
-  - [Workspace Description](#workspace-description)
-  - [Visualization Reference](#visualization-reference)
-- [Constraints](#constraints)
-  - [Hard Stops (Joint Limits)](#hard-stops-joint-limits)
-  - [Ground Collision](#ground-collision)
-  - [Workspace](#workspace)
-- [Project Structure](#project-structure)
-- [Quick Start](#quick-start)
-  - [Running the Viewer](#running-the-viewer)
-  - [Running Tests](#running-tests)
-  - [Using the Model Programmatically](#using-the-model-programmatically)
-- [Extending the Model](#extending-the-model)
-  - [Adding More Joints](#adding-more-joints)
-  - [Custom Configurations](#custom-configurations)
-  - [Adding New Constraints](#adding-new-constraints)
+## Run
 
+For a fresh setup, install Python 3.12 and Pipenv, then use the lockfile to populate a Python 3.12 virtual environment. Robotics Toolbox may require a C/C++ toolchain, such as the Xcode Command Line Tools on macOS. The existing Pipfile declares Python 3.13, and the locked NumPy version officially supports Python through 3.12. [NumPy 1.26.4 release notes](https://numpy.org/doc/stable/release/1.26.4-notes.html)
 
-## Overview
-This simulation models a 3-link serial manipulator with 4 degrees of freedom:
+Run these commands from the repository root.
 
-**Units**: All distances are specified in millimeters (mm); angles are in degrees/radians as noted.
-
-**Coordinate System**
-- **Origin**: Ground reference at (0, 0, 0)
-- **XY plane**: Ground plane (floor plane)
-- **Z-axis**: Vertical axis (positive upward)
-- **Shoulder/Base joint location**: (0, 0, 65) mm by default
-
-**Joints**
-- **Joint 1 - Base Yaw (Shoulder Part 1)**: ±120° rotation about the Z axis
-- **Joint 2 - Shoulder Pitch (Shoulder Part 2)**: ±90° pitch (0° is vertical/up, ±90° is horizontal along the ±X direction)
-- **Joint 3 - Elbow 1**: ±120° articulation (first elbow joint)
-- **Joint 4 - Elbow 2**: ±120° articulation (second elbow joint)
-
-**Note**: The shoulder is a compound 2-in-1 joint (joints 1 & 2 at the same physical location at the base).
-
-
-## Detailed Arm Kinematics & Physical Description
-
-### Physical Configuration
-The arm consists of **3 links** and **4 revolute joints** arranged as a serial chain:
-
-```
-Base (Shoulder) → Link 1 (Upper Arm) → Link 2 (Forearm) → Link 3 (Hand/Tool)
-     ↓                    ↓                    ↓                    ↓
-  Joint 1-2           Joint 3              Joint 4           End Effector
-(Compound Shoulder)  (Elbow 1)            (Elbow 2)
+```sh
+python3.12 -m venv .venv
+pipenv requirements | .venv/bin/python -m pip install -r /dev/stdin
+.venv/bin/python sim/scripts/manual_control.py
 ```
 
-### Link Specifications
-| Link | Name | Length | Connects | Description |
-|------|------|--------|----------|-------------|
-| Link 1 | Upper Arm | 101 mm | Shoulder → Elbow 1 | First segment extending from compound shoulder joint |
-| Link 2 | Forearm | 95 mm | Elbow 1 → Elbow 2 | Middle segment between two elbow joints |
-| Link 3 | Hand/Tool | 168 mm | Elbow 2 → End Effector | Final segment terminating at end effector |
+The manual viewer opens a 3D window with four joint sliders. Use the following commands for the automated motion sequence and the model tests.
 
-**Total Serial Length**: 364 mm (fully extended reach)
-
-### Joint Specifications (Detailed)
-
-#### Joint 1: Base Yaw (Shoulder - Part 1)
-- **Type**: Revolute
-- **Axis of Rotation**: Z-axis (vertical)
-- **Location**: Shoulder/base joint location (0, 0, 65)
-- **Range**: -120° to +120° (-2π/3 to +2π/3 radians)
-- **Home Position**: 0° (arm oriented toward +X axis)
-- **Motion Description**: 
-  - **Positive rotation**: Counter-clockwise when viewed from above (right-hand rule about +Z)
-  - **Industry terms**: Azimuth, horizontal rotation, base swivel
-  - **Function**: Positions the entire arm in the XY plane
-- **Physical behavior**: Rotates the entire arm assembly (Link 1, 2, 3) around the vertical axis
-
-#### Joint 2: Shoulder Pitch (Shoulder - Part 2)
-- **Type**: Revolute
-- **Axis of Rotation**: Y-axis (after base yaw rotation)
-- **Location**: Shoulder/base joint location (0, 0, 65) - **same location as Joint 1**
-- **Range**: -90° to +90° (-π/2 to π/2 radians)
-- **Home Position**: 0° ( radians) - arm vertical
-- **Motion Description**:
-  - **0° position**: Link 1 points straight up (+Z direction, vertical)
-  - **90° position**: Link 1 points forward horizontally (+X direction assuming yaw is 0°)
-  - **-90° position**: Link 1 points backward horizontally (-X direction assuming yaw is 0°)
-  - **Positive rotation**: From vertical (+Z) toward forward horizontal in +X direction
-  - **Negative rotation**: From vertical (+Z) toward backward horizontal in -X direction
-  - **Constraint**: Upper hemisphere operation (-90° to 90° where 0° is vertical, cannot go below ground)
-- **Physical behavior**: Controls the elevation angle of the entire arm chain
-
-#### Joint 3: Elbow 1 Pitch (First Elbow)
-- **Type**: Revolute
-- **Axis of Rotation**: Y-axis (parallel to shoulder pitch axis)
-- **Location**: End of Link 1 (101 mm from base along Link 1's direction)
-- **Range**: -120° to +120° (-2π/3 to +2π/3 radians)
-- **Home Position**: 0° (Link 2 extends straight along Link 1 direction)
-- **Motion Description**:
-  - **0° position**: Link 2 fully extended in line with Link 1 (no bend)
-  - **Positive rotation**: Link 2 bends forward (toward +X when shoulder is at 0°)
-  - **Negative rotation**: Link 2 bends backward (toward -X when shoulder is at 0°)
-  - **Industry terms**: Elbow flexion (positive), elbow extension (negative from bent)
-- **Physical behavior**: First articulation point allowing arm to fold/bend
-
-#### Joint 4: Elbow 2 Pitch (Second Elbow)
-- **Type**: Revolute
-- **Axis of Rotation**: Y-axis (parallel to other pitch axes, after base yaw rotation)
-- **Location**: End of Link 2 (196 mm from base through Link 1 and Link 2)
-- **Range**: -120° to +120° (-2π/3 to +2π/3 radians)
-- **Home Position**: 0° (Link 3 extends straight along Link 2 direction)
-- **Motion Description**:
-  - **0° position**: Link 3 fully extended in line with Link 2 (no bend)
-  - **Positive rotation**: Link 3 bends forward (continuing the bend from Elbow 1)
-  - **Negative rotation**: Link 3 bends backward (can straighten or counter-bend)
-  - **Industry terms**: Secondary elbow flexion
-  - **Behavior**: Cumulative effect with Elbow 1; both positive angles increase forward bend
-- **Physical behavior**: Second articulation allowing fine positioning and complex arm shapes
-
-
-### Motion Conventions (Industry Standard)
-**Rotation Directions** (Right-Hand Rule):
-- **Yaw** (Joint 1): Rotation about Z-axis
-  - Thumb points up (+Z), fingers curl in positive rotation direction (CCW from above)
-- **Pitch** (Joints 2, 3, 4): Rotation about Y-axis
-  - Thumb points left (+Y direction), fingers curl from up (+Z) toward forward (+X)
-
-
-### Workspace Description
-**Reachable Workspace**:
-- **Shape**: Approximately an upper-space sector with a 364 mm radius from the shoulder joint, limited in azimuth by the ±120° base yaw range
-- **Maximum radius**: 364 mm (all links fully extended)
-- **Minimum radius**: ~101 mm (approximately one link length when fully folded back)
-- **Volume**: Constrained by ground plane (Z ≥ 0 mm enforced)
-
-
-### Visualization Reference
-**Key Configurations**:
-1. **Home Position** [0°, 0°, 0°, 0°]: Arm vertical, fully extended (end effector at z = 65 + 364 = 429 mm)
-2. **Vertical Up** [any yaw within ±120°, 0°, 0°, 0°]: Arm pointing straight up
-3. **Maximum Reach** [any yaw within ±120°, 90°, 0°, 0°]: ~364 mm horizontal (points to +X if yaw is 0°; end effector at z ≈ 65 mm)
-4. **Folded** [0°, 0°, 80°, 80°]: Compact forward bend, end effector roughly (151, 0, 24) mm (stays above the 0 mm floor limit)
-
-
-## Constraints
-
-### Hard Stops (Joint Limits)
-Each joint has enforced limits. The `set_joint_angles()` method automatically clamps values.
-
-### Ground Collision
-The arm is prevented from going below Z = 0 mm. The constraint system detects when any joint or the end effector would penetrate the ground plane.
-
-### Workspace
-The maximum workspace is an upper-space sector of radius 364 mm centered at the shoulder joint location (0, 0, 65) mm, constrained by the floor limit Z ≥ 0 and the base yaw limit of ±120°.
-
-
-## Project Structure
-```
-sim/
-├── model/
-│   ├── arm_model.py     # Main robot model
-│   ├── robot_params.py  # Robot configuration classes
-│   └── constraints.py   # Constraint and safety checks
-├── scripts/
-│   ├── view_robot.py        # Interactive 3D viewer + animation
-│   ├── manual_control.py    # Manual slider-driven control
-│   ├── automated_demo.py    # Automated demo trajectory
-│   └── test_arm.py          # Model test script
-└── README.md
+```sh
+.venv/bin/python sim/scripts/automated_demo.py
+.venv/bin/python sim/scripts/test_arm.py
 ```
 
+With an existing working Pipenv environment, use `pipenv run python` in place of `.venv/bin/python`.
 
-## Quick Start
+## Coordinate frame and joint signs
 
-### Running the Viewer
-**Mode 1: Manual Control**
-```bash
-pipenv run python sim/scripts/manual_control.py
-```
+The world frame is right-handed. The XY plane is the floor at Z = 0, +Z is up, and the origin `(0, 0, 0)` is directly below the shared base yaw and shoulder pitch pivot at `(0, 0, 65)` mm. At zero yaw, forward is +X. A +90° yaw points forward along +Y. After yaw, the pitch plane contains the forward heading and +Z. Its positive rotation axis is the rotated local +Y.
 
-Use the sliders to control each joint:
-- `base_yaw`: Base rotation (-120° to 120°) - Shoulder Part 1
-- `shoulder_pitch`: Shoulder elevation (-90° to 90°) - Shoulder Part 2
-- `elbow_1_pitch`: First elbow bend (-120° to 120°)
-- `elbow_2_pitch`: Second elbow bend (-120° to 120°)
+Angles are ordered `[base_yaw, shoulder_pitch, elbow_1_pitch, elbow_2_pitch]`. The Python model accepts radians, and the viewer labels angles in degrees.
 
-**Mode 2: Automated Demo**
-```bash
-pipenv run python sim/scripts/automated_demo.py
-```
+| Model joint | Pivot and axis | Zero and positive direction | Limits |
+| --- | --- | --- | --- |
+| J1, base yaw | Shoulder pivot, world +Z | 0° aligns the forward heading with +X. Positive yaw turns +X toward +Y, counterclockwise viewed from above. | ±120° |
+| J2, shoulder pitch | Same pivot, local +Y after yaw | 0° points link 1 straight up. +90° points link 1 horizontally forward, and −90° points it horizontally backward. | ±90° |
+| J3, first elbow | End of link 1, parallel to the shoulder pitch axis | 0° keeps link 2 in line with link 1. Positive pitch bends it in the same rotational sense as positive shoulder pitch, relative to link 1. | ±120° |
+| J4, second elbow | End of link 2, parallel to the shoulder pitch axis | 0° keeps link 3 in line with link 2. Positive pitch adds to the shoulder and first elbow pitch, relative to link 2. | ±120° |
 
-Runs a single comprehensive sequence covering sweeps, reaches, bends, line traces, and joint-only movements that largely hold the end effector in place.
+The chain runs shoulder → **101 mm upper arm** → first elbow → **95 mm forearm** → second elbow → **168 mm hand/tool link** → modeled tip. Fully extended reach is 364 mm measured from the shoulder pivot. The tip is a position reference for the rigid end of link 3. Wrist and gripper motion are outside this four-joint model.
 
-### Running Tests
-```bash
-pipenv run python sim/scripts/test_arm.py
-```
+| Example pose in degrees (J1, J2, J3, J4) | Tip XYZ in mm |
+| --- | --- |
+| `(0, 0, 0, 0)` | `(0, 0, 429)`, upright home |
+| `(0, 90, 0, 0)` | `(364, 0, 65)`, forward at shoulder height |
+| `(90, 90, 0, 0)` | `(0, 364, 65)`, forward after +90° yaw |
+| `(0, 0, 90, 0)` | `(263, 0, 166)`, upper arm vertical and both distal links horizontal |
 
-### Using the Model Programmatically
-```python
-from sim.model.arm_model import ThreeLinkArm
-import numpy as np
+## Model and files
 
-# Create arm
-arm = ThreeLinkArm()
-print(arm.summary())
+- [`model/robot_params.py`](model/robot_params.py) defines the geometry and joint limits.
+- [`model/arm_model.py`](model/arm_model.py) contains the arm state and forward kinematics. The model clamps joint angles by default. Ground-plane checks report joints or the tip below Z = 0 in the resulting pose. [`model/constraints.py`](model/constraints.py)
+- [`scripts/view_robot.py`](scripts/view_robot.py) provides the viewer and animation support. [`scripts/automated_demo.py`](scripts/automated_demo.py) contains the waypoint sequence, and [`scripts/test_arm.py`](scripts/test_arm.py) checks reference poses, constraints, and agreement between the two forward-kinematics calculations.
 
-# Set joint angles (radians) - [base_yaw, shoulder_pitch, elbow_1, elbow_2]
-arm.set_joint_angles([0, np.pi/2, 0, 0])  # Horizontal forward reach
-
-# Get end effector position
-pos = arm.get_end_effector_position()
-print(f"End effector: {pos}")
-
-# Check constraints
-state = arm.get_state()
-if not state.is_valid:
-    print("Constraint violations:", state.constraint_violations)
-
-# Move single joint
-arm.move_joint(0, np.pi/4)  # Rotate base 45°
-```
-
-## Extending the Model
-
-### Adding More Joints
-Use the `create_n_link_config()` factory in `model/robot_params.py`:
-
-```python
-from sim.model.robot_params import create_n_link_config
-
-config = create_n_link_config(n_links=5, link_length=2.0)
-```
-
-### Custom Configurations
-Create a custom `RobotConfig`:
-
-```python
-from sim.model.robot_params import (
-    RobotConfig, JointConfig, LinkConfig, JointType
-)
-import numpy as np
-
-config = RobotConfig(
-    name="Custom Arm",
-    joints=[
-        JointConfig("joint1", JointType.REVOLUTE, 'z', -np.pi, np.pi),
-        # ... more joints
-    ],
-    links=[
-        LinkConfig("link1", 5.0),
-        # ... more links
-    ]
-)
-```
-
-### Adding New Constraints
-Extend the `Constraint` base class in `model/constraints.py`:
-
-```python
-from sim.model.constraints import Constraint, ConstraintType
-
-class MyConstraint(Constraint):
-    @property
-    def constraint_type(self):
-        return ConstraintType.CUSTOM
-    
-    def check(self, joint_angles, joint_positions=None):
-        # Return list of violations
-        pass
-    
-    def correct(self, joint_angles, joint_positions=None):
-        # Return corrected angles
-        pass
-```
+The [firmware kinematics guide](../src/arm/docs/Kinematics_README.md) gives the forward equations, inverse solve, and mapping from model joints to servo joint numbers.
